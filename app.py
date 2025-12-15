@@ -80,16 +80,36 @@ st.sidebar.caption(f"📌 Espessura do prego: {nail_thickness_mm} mm")
 st.sidebar.subheader("Parâmetros Avançados")
 
 use_limit = st.sidebar.checkbox("Limitar número de iterações", value=False)
+min_iterations = None
+max_iterations = None
 pull_amount = None
+
 if use_limit:
-    pull_amount = st.sidebar.number_input(
-        "Número de iterações",
+    min_iterations = st.sidebar.number_input(
+        "Mínimo de iterações",
         min_value=100,
-        max_value=50000,
-        value=5000,
+        max_value=100000,
+        value=2500,
+        step=100,
+        help="Número mínimo de iterações que o algoritmo deve executar"
+    )
+    
+    max_iterations = st.sidebar.number_input(
+        "Máximo de iterações",
+        min_value=100,
+        max_value=100000,
+        value=10000,
         step=500,
         help="Número máximo de iterações do algoritmo"
     )
+    
+    # Validar que máximo >= mínimo
+    if max_iterations < min_iterations:
+        st.sidebar.warning("⚠️ Máximo deve ser maior ou igual ao mínimo!")
+        max_iterations = min_iterations
+    
+    # pull_amount será usado como máximo, mas o algoritmo precisa respeitar o mínimo também
+    pull_amount = max_iterations
 
 use_random = st.sidebar.checkbox("Usar seleção aleatória de pregos", value=False)
 random_nails = None
@@ -286,6 +306,9 @@ with col3:
             status_text = st.empty()
             
             iterations_count = [0]  # Usar lista para poder modificar dentro da função
+            checkpoint_images = {}  # Armazenar imagens dos checkpoints
+            checkpoint_data = {}  # Armazenar dados dos checkpoints (para RGB)
+            checkpoint_nails = {}  # Armazenar nails de cada checkpoint
             
             def progress_callback(message):
                 if isinstance(message, int):
@@ -296,6 +319,92 @@ with col3:
                         progress_bar.progress(min(message / pull_amount, 1.0))
                 else:
                     status_text.text(str(message))
+            
+            # Função para gerar imagem intermediária
+            def generate_checkpoint_image(iteration_checkpoint, pull_order_checkpoint, nails_checkpoint, 
+                                         shape_checkpoint, side_len_checkpoint, export_strength_checkpoint,
+                                         radius1_mult_checkpoint, radius2_mult_checkpoint, wb_checkpoint, rgb_checkpoint,
+                                         channel_name=None):
+                """Gera imagem intermediária a partir do pull_order atual"""
+                from generate import pull_order_to_array_bw, pull_order_to_array_rgb, scale_nails, init_canvas
+                
+                image_dimens = int(side_len_checkpoint * radius1_mult_checkpoint), int(side_len_checkpoint * radius2_mult_checkpoint)
+                
+                if rgb_checkpoint:
+                    # Para RGB, precisamos dos 3 pull_orders (r, g, b)
+                    # Armazenar o pull_order do canal atual
+                    if iteration_checkpoint not in checkpoint_data:
+                        checkpoint_data[iteration_checkpoint] = {}
+                    checkpoint_data[iteration_checkpoint][channel_name] = pull_order_checkpoint
+                    
+                    # Se já temos os 3 canais, gerar a imagem
+                    if len(checkpoint_data[iteration_checkpoint]) == 3:
+                        pull_orders = [
+                            checkpoint_data[iteration_checkpoint].get('r', pull_order_checkpoint),
+                            checkpoint_data[iteration_checkpoint].get('g', pull_order_checkpoint),
+                            checkpoint_data[iteration_checkpoint].get('b', pull_order_checkpoint)
+                        ]
+                        color_image_dimens = int(side_len_checkpoint * radius1_mult_checkpoint), int(side_len_checkpoint * radius2_mult_checkpoint), 3
+                        blank = init_canvas(color_image_dimens, black=wb_checkpoint)
+                        scaled_nails = scale_nails(
+                            color_image_dimens[1] / shape_checkpoint[1],
+                            color_image_dimens[0] / shape_checkpoint[0],
+                            nails_checkpoint
+                        )
+                        result = pull_order_to_array_rgb(
+                            pull_orders,
+                            blank,
+                            scaled_nails,
+                            (np.array((1., 0., 0.,)), np.array((0., 1., 0.,)), np.array((0., 0., 1.,))),
+                            export_strength_checkpoint if wb_checkpoint else -export_strength_checkpoint
+                        )
+                        checkpoint_images[iteration_checkpoint] = result
+                        # Notificar que a imagem foi gerada
+                        if progress_callback:
+                            progress_callback(f"Checkpoint {iteration_checkpoint} iterações: imagem RGB gerada")
+                    return None
+                else:
+                    blank = init_canvas(image_dimens, black=wb_checkpoint)
+                    scaled_nails = scale_nails(
+                        image_dimens[1] / shape_checkpoint[1],
+                        image_dimens[0] / shape_checkpoint[0],
+                        nails_checkpoint
+                    )
+                    result = pull_order_to_array_bw(
+                        pull_order_checkpoint,
+                        blank,
+                        scaled_nails,
+                        export_strength_checkpoint if wb_checkpoint else -export_strength_checkpoint
+                    )
+                    checkpoint_images[iteration_checkpoint] = result
+                    # Notificar que a imagem foi gerada
+                    if progress_callback:
+                        progress_callback(f"Checkpoint {iteration_checkpoint} iterações: imagem gerada")
+                    return result
+            
+            # Definir checkpoints
+            checkpoints = [2500, 3000, 3500]
+            checkpoint_callback_data = {'current_channel': None}  # Para rastrear qual canal está sendo processado
+            
+            def checkpoint_callback_func(iteration, str_pic_checkpoint, pull_order_checkpoint, nails_checkpoint):
+                """Callback chamado em cada checkpoint"""
+                channel = checkpoint_callback.get('current_channel', 'r')
+                # Armazenar nails para uso posterior
+                checkpoint_nails[iteration] = nails_checkpoint
+                # Atualizar status
+                status_text.text(f"📸 Checkpoint: {iteration} iterações alcançadas...")
+                generate_checkpoint_image(
+                    iteration, pull_order_checkpoint, nails_checkpoint,
+                    shape, side_len, export_strength,
+                    radius1_multiplier, radius2_multiplier, wb_mode, rgb_mode,
+                    channel_name=channel if rgb_mode else None
+                )
+            
+            checkpoint_callback = {
+                'checkpoints': checkpoints,
+                'callback': checkpoint_callback_func,
+                'current_channel': None  # Será atualizado pelo generate_string_art
+            }
             
             try:
                 # Calcular nail_step baseado na quantidade desejada de pregos
@@ -318,6 +427,7 @@ with col3:
                     side_len=side_len,
                     export_strength=export_strength,
                     pull_amount=pull_amount,
+                    min_iterations=min_iterations,
                     random_nails=random_nails,
                     radius1_multiplier=radius1_multiplier,
                     radius2_multiplier=radius2_multiplier,
@@ -326,7 +436,8 @@ with col3:
                     wb=wb_mode,
                     rgb=rgb_mode,
                     rect=rect,
-                    progress_callback=progress_callback
+                    progress_callback=progress_callback,
+                    checkpoint_callback=checkpoint_callback
                 )
                 
                 # Verificar quantidade real (deve ser exatamente desired_nails)
@@ -345,6 +456,54 @@ with col3:
                 
                 progress_bar.progress(1.0)
                 status_text.text("✅ Processamento concluído!")
+                
+                # Salvar e mostrar imagens intermediárias dos checkpoints
+                if checkpoint_images:
+                    st.markdown("### 🎨 Progresso do Processamento")
+                    checkpoint_cols = st.columns(3)
+                    checkpoint_labels = ["2500 iterações", "3000 iterações", "3500 iterações"]
+                    checkpoint_files = []
+                    
+                    for idx, checkpoint_iter in enumerate(checkpoints):
+                        if checkpoint_iter in checkpoint_images:
+                            checkpoint_img = checkpoint_images[checkpoint_iter]
+                            
+                            # Salvar imagem do checkpoint
+                            checkpoint_filename = f"checkpoint_{checkpoint_iter}_iterations.png"
+                            
+                            # Converter para PIL Image se necessário
+                            if checkpoint_img.dtype != np.uint8:
+                                checkpoint_img_uint8 = (np.clip(checkpoint_img, 0, 1) * 255).astype(np.uint8)
+                            else:
+                                checkpoint_img_uint8 = checkpoint_img
+                            
+                            # Se for escala de cinza, converter para RGB
+                            if len(checkpoint_img_uint8.shape) == 2:
+                                checkpoint_img_uint8 = np.stack([checkpoint_img_uint8] * 3, axis=-1)
+                            
+                            checkpoint_pil = Image.fromarray(checkpoint_img_uint8)
+                            checkpoint_pil.save(checkpoint_filename)
+                            checkpoint_files.append((checkpoint_filename, checkpoint_iter))
+                            
+                            # Mostrar na interface
+                            with checkpoint_cols[idx]:
+                                st.image(checkpoint_img, use_container_width=True)
+                                st.caption(f"**{checkpoint_labels[idx]}**")
+                                
+                                # Botão de download
+                                buf = io.BytesIO()
+                                checkpoint_pil.save(buf, format='PNG')
+                                buf.seek(0)
+                                st.download_button(
+                                    label=f"📥 Baixar {checkpoint_iter} iterações",
+                                    data=buf,
+                                    file_name=checkpoint_filename,
+                                    mime="image/png",
+                                    use_container_width=True,
+                                    key=f"download_checkpoint_{checkpoint_iter}"
+                                )
+                    
+                    st.markdown("---")
                 
                 # Calcular espaço entre pregos em mm
                 # O perímetro deve ser calculado na escala final (side_len)

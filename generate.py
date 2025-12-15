@@ -109,7 +109,7 @@ def find_best_nail_position(current_position, nails, str_pic, orig_pic, str_stre
 
     return best_nail_idx, best_nail_position, best_cumulative_improvement
 
-def create_art(nails, orig_pic, str_pic, str_strength, i_limit=None, random_nails=None, progress_callback=None):
+def create_art(nails, orig_pic, str_pic, str_strength, i_limit=None, i_min=None, random_nails=None, progress_callback=None, checkpoint_callback=None):
 
     start = time()
     iter_times = []
@@ -124,24 +124,40 @@ def create_art(nails, orig_pic, str_pic, str_strength, i_limit=None, random_nail
 
         i += 1
         
+        # Chamar checkpoint callback se fornecido
+        if checkpoint_callback and i in checkpoint_callback.get('checkpoints', []):
+            checkpoint_callback['callback'](i, str_pic.copy(), pull_order.copy(), nails)
+        
         if i%500 == 0:
             if progress_callback:
                 progress_callback(i)
             else:
                 print(f"Iteration {i}")
         
-        if i_limit == None:
-            if fails >= 3:
-                break
-        else:
-            if i > i_limit:
-                break
-
+        # Verificar limites de iterações
+        # Primeiro verificar se atingiu o máximo
+        if i_limit is not None and i > i_limit:
+            break
+        
+        # Se tem mínimo e ainda não atingiu, não pode parar mesmo com fails
+        if i_min is not None and i < i_min:
+            fails = 0  # Resetar contador de fails até atingir o mínimo
+        
         idx, best_nail_position, best_cumulative_improvement = find_best_nail_position(current_position, nails,
                                                                                        str_pic, orig_pic, str_strength, random_nails)
 
         if best_cumulative_improvement <= 0:
             fails += 1
+            # Se ainda não atingiu o mínimo, continuar mesmo com fails
+            if i_min is not None and i < i_min:
+                continue
+            # Se já atingiu o mínimo (ou não tem mínimo), verificar se pode parar
+            if i_limit == None:
+                if fails >= 3:
+                    break
+            else:
+                if fails >= 3:
+                    break
             continue
 
         pull_order.append(idx)
@@ -204,8 +220,9 @@ def pull_order_to_array_rgb(orders, canvas, nails, colors, strength):
     return np.clip(canvas, a_min=0, a_max=1)
 
 def generate_string_art(input_image, output_file="output.png", side_len=300, export_strength=0.1,
-                        pull_amount=None, random_nails=None, radius1_multiplier=1, radius2_multiplier=1,
-                        nail_step=4, exact_nails=None, wb=False, rgb=False, rect=False, progress_callback=None):
+                        pull_amount=None, min_iterations=None, random_nails=None, radius1_multiplier=1, radius2_multiplier=1,
+                        nail_step=4, exact_nails=None, wb=False, rgb=False, rect=False, progress_callback=None,
+                        checkpoint_callback=None):
     """
     Função principal para gerar String Art a partir de uma imagem.
     
@@ -214,7 +231,8 @@ def generate_string_art(input_image, output_file="output.png", side_len=300, exp
         output_file: caminho do arquivo de saída
         side_len: dimensão da imagem de saída
         export_strength: força da corda na saída (0-1)
-        pull_amount: número de iterações (None = até não melhorar)
+        pull_amount: número máximo de iterações (None = até não melhorar)
+        min_iterations: número mínimo de iterações (None = sem mínimo)
         random_nails: número de pregos aleatórios para considerar (None = todos)
         radius1_multiplier: multiplicador do raio 1 (para elipse)
         radius2_multiplier: multiplicador do raio 2 (para elipse)
@@ -267,17 +285,38 @@ def generate_string_art(input_image, output_file="output.png", side_len=300, exp
         g = img[:,:,1]
         b = img[:,:,2]
         
+        # Criar checkpoint callback modificado para rastrear o canal
+        if checkpoint_callback:
+            original_callback = checkpoint_callback['callback']
+            def rgb_checkpoint_wrapper(iter, str_pic, pull_order, nails):
+                # Modificar o callback para incluir informação do canal
+                checkpoint_callback['current_channel'] = 'r'
+                original_callback(iter, str_pic, pull_order, nails)
+            checkpoint_callback_r = {'checkpoints': checkpoint_callback['checkpoints'], 'callback': rgb_checkpoint_wrapper}
+            
+            def rgb_checkpoint_wrapper_g(iter, str_pic, pull_order, nails):
+                checkpoint_callback['current_channel'] = 'g'
+                original_callback(iter, str_pic, pull_order, nails)
+            checkpoint_callback_g = {'checkpoints': checkpoint_callback['checkpoints'], 'callback': rgb_checkpoint_wrapper_g}
+            
+            def rgb_checkpoint_wrapper_b(iter, str_pic, pull_order, nails):
+                checkpoint_callback['current_channel'] = 'b'
+                original_callback(iter, str_pic, pull_order, nails)
+            checkpoint_callback_b = {'checkpoints': checkpoint_callback['checkpoints'], 'callback': rgb_checkpoint_wrapper_b}
+        else:
+            checkpoint_callback_r = checkpoint_callback_g = checkpoint_callback_b = None
+        
         str_pic_r = init_canvas(shape, black=wb)
-        pull_orders_r, iterations_r = create_art(nails, r, str_pic_r, iteration_strength, i_limit=pull_amount, 
-                                  random_nails=random_nails, progress_callback=progress_callback)
+        pull_orders_r, iterations_r = create_art(nails, r, str_pic_r, iteration_strength, i_limit=pull_amount, i_min=min_iterations,
+                                  random_nails=random_nails, progress_callback=progress_callback, checkpoint_callback=checkpoint_callback_r)
 
         str_pic_g = init_canvas(shape, black=wb)
-        pull_orders_g, iterations_g = create_art(nails, g, str_pic_g, iteration_strength, i_limit=pull_amount,
-                                  random_nails=random_nails, progress_callback=progress_callback)
+        pull_orders_g, iterations_g = create_art(nails, g, str_pic_g, iteration_strength, i_limit=pull_amount, i_min=min_iterations,
+                                  random_nails=random_nails, progress_callback=progress_callback, checkpoint_callback=checkpoint_callback_g)
 
         str_pic_b = init_canvas(shape, black=wb)
-        pull_orders_b, iterations_b = create_art(nails, b, str_pic_b, iteration_strength, i_limit=pull_amount,
-                                  random_nails=random_nails, progress_callback=progress_callback)
+        pull_orders_b, iterations_b = create_art(nails, b, str_pic_b, iteration_strength, i_limit=pull_amount, i_min=min_iterations,
+                                  random_nails=random_nails, progress_callback=progress_callback, checkpoint_callback=checkpoint_callback_b)
         
         # Usar o maior número de iterações entre os três canais
         total_iterations = max(iterations_r, iterations_g, iterations_b)
@@ -314,13 +353,13 @@ def generate_string_art(input_image, output_file="output.png", side_len=300, exp
         image_dimens = int(side_len * radius1_multiplier), int(side_len * radius2_multiplier)
         if wb:
             str_pic = init_canvas(shape, black=True)
-            pull_order, total_iterations = create_art(nails, orig_pic, str_pic, 0.05, i_limit=pull_amount,
-                                   random_nails=random_nails, progress_callback=progress_callback)
+            pull_order, total_iterations = create_art(nails, orig_pic, str_pic, 0.05, i_limit=pull_amount, i_min=min_iterations,
+                                   random_nails=random_nails, progress_callback=progress_callback, checkpoint_callback=checkpoint_callback)
             blank = init_canvas(image_dimens, black=True)
         else:
             str_pic = init_canvas(shape, black=False)
-            pull_order, total_iterations = create_art(nails, orig_pic, str_pic, -0.05, i_limit=pull_amount,
-                                   random_nails=random_nails, progress_callback=progress_callback)
+            pull_order, total_iterations = create_art(nails, orig_pic, str_pic, -0.05, i_limit=pull_amount, i_min=min_iterations,
+                                   random_nails=random_nails, progress_callback=progress_callback, checkpoint_callback=checkpoint_callback)
             blank = init_canvas(image_dimens, black=False)
 
         scaled_nails = scale_nails(
