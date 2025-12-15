@@ -22,6 +22,31 @@ The algorithm:<br>
 *¹ To evaluate the goodness of a string pull, evaluate pixel by pixel, how much better or worse does the pull make the picture. Distance of two pixels is the square difference. The best line is the one with most cumulative improvement.<br>
 *² The number of iterations can be set manually or the algorithm can be set to repeat until it fails to find string pulls that improve the total result.<br>
 
+# Interface Web (Frontend)
+
+O projeto agora inclui uma interface web interativa usando Streamlit!
+
+## Como usar o Frontend
+
+1. **Instale as dependências:**
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+2. **Execute o aplicativo:**
+   ```bash
+   streamlit run app.py
+   ```
+
+3. **Use a interface:**
+   - Faça upload de uma imagem na barra lateral
+   - Configure os parâmetros desejados
+   - Clique em "Gerar String Art"
+   - Aguarde o processamento (pode levar alguns minutos)
+   - Baixe o resultado quando estiver pronto
+
+A interface permite ajustar todos os parâmetros do algoritmo de forma visual e intuitiva!
+
 # Run from cmd
 “$python generate.py -i <input.png> -o <output.png>” <br>
 
