@@ -21,7 +21,7 @@ def largest_square(image: np.ndarray) -> np.ndarray:
         return image[long_edge_center - short_edge_half:
                      long_edge_center + short_edge_half, :]
 
-def create_rectangle_nail_positions(shape, nail_step=2):
+def create_rectangle_nail_positions(shape, nail_step=2, exact_count=None):
     height, width = shape
 
     nails_top = [(0, i) for i in range(0, width, nail_step)]
@@ -29,10 +29,21 @@ def create_rectangle_nail_positions(shape, nail_step=2):
     nails_right = [(i, width-1) for i in range(1, height-1, nail_step)]
     nails_left = [(i, 0) for i in range(1, height-1, nail_step)]
     nails = nails_top + nails_right + nails_bot + nails_left
+    
+    # Se exact_count foi especificado, selecionar exatamente essa quantidade
+    if exact_count is not None and exact_count > 0:
+        total_nails = len(nails)
+        if exact_count >= total_nails:
+            return np.array(nails)
+        # Selecionar exatamente exact_count pregos de forma uniforme
+        step = total_nails / exact_count
+        selected_indices = [int(i * step) for i in range(exact_count)]
+        nails = [nails[i] for i in selected_indices]
+        return np.array(nails)
 
     return np.array(nails)
 
-def create_circle_nail_positions(shape, nail_step=2, r1_multip=1, r2_multip=1):
+def create_circle_nail_positions(shape, nail_step=2, r1_multip=1, r2_multip=1, exact_count=None):
     height = shape[0]
     width = shape[1]
 
@@ -41,8 +52,20 @@ def create_circle_nail_positions(shape, nail_step=2, r1_multip=1, r2_multip=1):
     rr, cc = ellipse_perimeter(centre[0], centre[1], int(radius*r1_multip), int(radius*r2_multip))
     nails = list(set([(rr[i], cc[i]) for i in range(len(cc))]))
     nails.sort(key=lambda c: atan2(c[0] - centre[0], c[1] - centre[1]))
+    
+    # Se exact_count foi especificado, selecionar exatamente essa quantidade
+    if exact_count is not None and exact_count > 0:
+        total_nails = len(nails)
+        if exact_count >= total_nails:
+            return np.asarray(nails)
+        # Selecionar exatamente exact_count pregos de forma uniforme
+        step = total_nails / exact_count
+        selected_indices = [int(i * step) for i in range(exact_count)]
+        nails = [nails[i] for i in selected_indices]
+        return np.asarray(nails)
+    
+    # Comportamento original com nail_step
     nails = nails[::nail_step]
-
     return np.asarray(nails)
 
 def init_canvas(shape, black=False):
@@ -58,14 +81,14 @@ def get_aa_line(from_pos, to_pos, str_strength, picture):
 
     return line, rr, cc
 
-def find_best_nail_position(current_position, nails, str_pic, orig_pic, str_strength):
+def find_best_nail_position(current_position, nails, str_pic, orig_pic, str_strength, random_nails=None):
 
     best_cumulative_improvement = -99999
     best_nail_position = None
     best_nail_idx = None
     
-    if args.random_nails != None:
-        nail_ids = np.random.choice(range(len(nails)), size=args.random_nails, replace=False)
+    if random_nails != None:
+        nail_ids = np.random.choice(range(len(nails)), size=random_nails, replace=False)
         nails_and_ids = list(zip(nail_ids, nails[nail_ids]))
     else:
         nails_and_ids = enumerate(nails)
@@ -86,7 +109,7 @@ def find_best_nail_position(current_position, nails, str_pic, orig_pic, str_stre
 
     return best_nail_idx, best_nail_position, best_cumulative_improvement
 
-def create_art(nails, orig_pic, str_pic, str_strength, i_limit=None):
+def create_art(nails, orig_pic, str_pic, str_strength, i_limit=None, random_nails=None, progress_callback=None):
 
     start = time()
     iter_times = []
@@ -102,7 +125,10 @@ def create_art(nails, orig_pic, str_pic, str_strength, i_limit=None):
         i += 1
         
         if i%500 == 0:
-            print(f"Iteration {i}")
+            if progress_callback:
+                progress_callback(i)
+            else:
+                print(f"Iteration {i}")
         
         if i_limit == None:
             if fails >= 3:
@@ -112,7 +138,7 @@ def create_art(nails, orig_pic, str_pic, str_strength, i_limit=None):
                 break
 
         idx, best_nail_position, best_cumulative_improvement = find_best_nail_position(current_position, nails,
-                                                                                       str_pic, orig_pic, str_strength)
+                                                                                       str_pic, orig_pic, str_strength, random_nails)
 
         if best_cumulative_improvement <= 0:
             fails += 1
@@ -125,9 +151,17 @@ def create_art(nails, orig_pic, str_pic, str_strength, i_limit=None):
         current_position = best_nail_position
         iter_times.append(time() - start_iter)
 
-    print(f"Time: {time() - start}")
-    print(f"Avg iteration time: {np.mean(iter_times)}")
-    return pull_order
+    elapsed_time = time() - start
+    avg_iter_time = np.mean(iter_times) if iter_times else 0
+    if not progress_callback:
+        print(f"Time: {elapsed_time}")
+        print(f"Avg iteration time: {avg_iter_time}")
+    
+    # Chamar callback final com o número total de iterações
+    if progress_callback:
+        progress_callback(i)
+    
+    return pull_order, i  # Retornar também o número de iterações
 
 
 def scale_nails(x_ratio, y_ratio, nails):
@@ -169,6 +203,142 @@ def pull_order_to_array_rgb(orders, canvas, nails, colors, strength):
             # canvas[rr, cc] = colors[color_idx]
     return np.clip(canvas, a_min=0, a_max=1)
 
+def generate_string_art(input_image, output_file="output.png", side_len=300, export_strength=0.1,
+                        pull_amount=None, random_nails=None, radius1_multiplier=1, radius2_multiplier=1,
+                        nail_step=4, exact_nails=None, wb=False, rgb=False, rect=False, progress_callback=None):
+    """
+    Função principal para gerar String Art a partir de uma imagem.
+    
+    Args:
+        input_image: numpy array da imagem de entrada (normalizada 0-1)
+        output_file: caminho do arquivo de saída
+        side_len: dimensão da imagem de saída
+        export_strength: força da corda na saída (0-1)
+        pull_amount: número de iterações (None = até não melhorar)
+        random_nails: número de pregos aleatórios para considerar (None = todos)
+        radius1_multiplier: multiplicador do raio 1 (para elipse)
+        radius2_multiplier: multiplicador do raio 2 (para elipse)
+        nail_step: passo entre pregos (usado apenas se exact_nails não for especificado)
+        exact_nails: quantidade exata de pregos desejada (se especificado, ignora nail_step)
+        wb: True para corda branca em fundo preto
+        rgb: True para saída colorida
+        rect: True para pregos em retângulo (False = círculo)
+        progress_callback: função callback para progresso (recebe número da iteração)
+    
+    Returns:
+        tuple: (imagem resultante, ordem dos pregos)
+    """
+    LONG_SIDE = 300
+
+    img = input_image.copy()
+    
+    if np.any(img>100):
+        img = img / 255
+    
+    if radius1_multiplier == 1 and radius2_multiplier == 1:
+        img = largest_square(img)
+        img = resize(img, (LONG_SIDE, LONG_SIDE))
+
+    shape = ( len(img), len(img[0]) )
+
+    # Se exact_nails foi especificado, usar exatamente essa quantidade
+    # Caso contrário, usar nail_step como antes
+    # Se exact_nails foi especificado, usar exatamente essa quantidade
+    if exact_nails is not None:
+        if rect:
+            nails = create_rectangle_nail_positions(shape, nail_step=1, exact_count=exact_nails)
+        else:
+            nails = create_circle_nail_positions(shape, nail_step=1, r1_multip=radius1_multiplier, 
+                                                r2_multip=radius2_multiplier, exact_count=exact_nails)
+    else:
+        # Comportamento original com nail_step
+        if rect:
+            nails = create_rectangle_nail_positions(shape, nail_step)
+        else:
+            nails = create_circle_nail_positions(shape, nail_step, radius1_multiplier, radius2_multiplier)
+
+    if progress_callback:
+        progress_callback(f"Quantidade de pregos: {len(nails)}")
+    
+    if rgb:
+        iteration_strength = 0.1 if wb else -0.1
+
+        r = img[:,:,0]
+        g = img[:,:,1]
+        b = img[:,:,2]
+        
+        str_pic_r = init_canvas(shape, black=wb)
+        pull_orders_r, iterations_r = create_art(nails, r, str_pic_r, iteration_strength, i_limit=pull_amount, 
+                                  random_nails=random_nails, progress_callback=progress_callback)
+
+        str_pic_g = init_canvas(shape, black=wb)
+        pull_orders_g, iterations_g = create_art(nails, g, str_pic_g, iteration_strength, i_limit=pull_amount,
+                                  random_nails=random_nails, progress_callback=progress_callback)
+
+        str_pic_b = init_canvas(shape, black=wb)
+        pull_orders_b, iterations_b = create_art(nails, b, str_pic_b, iteration_strength, i_limit=pull_amount,
+                                  random_nails=random_nails, progress_callback=progress_callback)
+        
+        # Usar o maior número de iterações entre os três canais
+        total_iterations = max(iterations_r, iterations_g, iterations_b)
+
+        max_pulls = np.max([len(pull_orders_r), len(pull_orders_g), len(pull_orders_b)])
+        pull_orders_r = pull_orders_r + [pull_orders_r[-1]] * (max_pulls - len(pull_orders_r))
+        pull_orders_g = pull_orders_g + [pull_orders_g[-1]] * (max_pulls - len(pull_orders_g))
+        pull_orders_b = pull_orders_b + [pull_orders_b[-1]] * (max_pulls - len(pull_orders_b))
+
+        pull_orders = [pull_orders_r, pull_orders_g, pull_orders_b]
+
+        color_image_dimens = int(side_len * radius1_multiplier), int(side_len * radius2_multiplier), 3
+        blank = init_canvas(color_image_dimens, black=wb)
+
+        scaled_nails = scale_nails(
+            color_image_dimens[1] / shape[1],
+            color_image_dimens[0] / shape[0],
+            nails
+        )
+
+        result = pull_order_to_array_rgb(
+            pull_orders,
+            blank,
+            scaled_nails,
+            (np.array((1., 0., 0.,)), np.array((0., 1., 0.,)), np.array((0., 0., 1.,))),
+            export_strength if wb else -export_strength
+        )
+        mpimg.imsave(output_file, result, cmap=plt.get_cmap("gray"), vmin=0.0, vmax=1.0)
+        return result, None, total_iterations
+
+    else:
+        orig_pic = rgb2gray(img)*0.9
+        
+        image_dimens = int(side_len * radius1_multiplier), int(side_len * radius2_multiplier)
+        if wb:
+            str_pic = init_canvas(shape, black=True)
+            pull_order, total_iterations = create_art(nails, orig_pic, str_pic, 0.05, i_limit=pull_amount,
+                                   random_nails=random_nails, progress_callback=progress_callback)
+            blank = init_canvas(image_dimens, black=True)
+        else:
+            str_pic = init_canvas(shape, black=False)
+            pull_order, total_iterations = create_art(nails, orig_pic, str_pic, -0.05, i_limit=pull_amount,
+                                   random_nails=random_nails, progress_callback=progress_callback)
+            blank = init_canvas(image_dimens, black=False)
+
+        scaled_nails = scale_nails(
+            image_dimens[1] / shape[1],
+            image_dimens[0] / shape[0],
+            nails
+        )
+
+        result = pull_order_to_array_bw(
+            pull_order,
+            blank,
+            scaled_nails,
+            export_strength if wb else -export_strength
+        )
+        mpimg.imsave(output_file, result, cmap=plt.get_cmap("gray"), vmin=0.0, vmax=1.0)
+        return result, pull_order, total_iterations
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Create String Art')
     parser.add_argument('-i', action="store", dest="input_file")
@@ -186,97 +356,13 @@ if __name__ == '__main__':
 
     args = parser.parse_args()
 
-    LONG_SIDE = 300
-
     img = mpimg.imread(args.input_file)
+    result, pull_order = generate_string_art(
+        img, args.output_file, args.side_len, args.export_strength,
+        args.pull_amount, args.random_nails, args.radius1_multiplier, args.radius2_multiplier,
+        args.nail_step, args.wb, args.rgb, args.rect
+    )
     
-    if np.any(img>100):
-        img = img / 255
-    
-    if args.radius1_multiplier == 1 and args.radius2_multiplier == 1:
-        img = largest_square(img)
-        img = resize(img, (LONG_SIDE, LONG_SIDE))
-
-    shape = ( len(img), len(img[0]) )
-
-    if args.rect:
-        nails = create_rectangle_nail_positions(shape, args.nail_step)
-    else:
-        nails = create_circle_nail_positions(shape, args.nail_step, args.radius1_multiplier, args.radius2_multiplier)
-
-
-    print(f"Nails amount: {len(nails)}")
-    if args.rgb:
-        iteration_strength = 0.1 if args.wb else -0.1
-
-        r = img[:,:,0]
-        g = img[:,:,1]
-        b = img[:,:,2]
-        
-
-        str_pic_r = init_canvas(shape, black=args.wb)
-        pull_orders_r = create_art(nails, r, str_pic_r, iteration_strength, i_limit=args.pull_amount)
-
-        str_pic_g = init_canvas(shape, black=args.wb)
-        pull_orders_g = create_art(nails, g, str_pic_g, iteration_strength, i_limit=args.pull_amount)
-
-        str_pic_b = init_canvas(shape, black=args.wb)
-        pull_orders_b = create_art(nails, b, str_pic_b, iteration_strength, i_limit=args.pull_amount)
-
-        max_pulls = np.max([len(pull_orders_r), len(pull_orders_g), len(pull_orders_b)])
-        pull_orders_r = pull_orders_r + [pull_orders_r[-1]] * (max_pulls - len(pull_orders_r))
-        pull_orders_g = pull_orders_g + [pull_orders_g[-1]] * (max_pulls - len(pull_orders_g))
-        pull_orders_b = pull_orders_b + [pull_orders_b[-1]] * (max_pulls - len(pull_orders_b))
-
-        pull_orders = [pull_orders_r, pull_orders_g, pull_orders_b]
-
-        color_image_dimens = int(args.side_len * args.radius1_multiplier), int(args.side_len * args.radius2_multiplier), 3
-        print(color_image_dimens)
-        blank = init_canvas(color_image_dimens, black=args.wb)
-
-        scaled_nails = scale_nails(
-            color_image_dimens[1] / shape[1],
-            color_image_dimens[0] / shape[0],
-            nails
-        )
-
-        result = pull_order_to_array_rgb(
-            pull_orders,
-            blank,
-            scaled_nails,
-            (np.array((1., 0., 0.,)), np.array((0., 1., 0.,)), np.array((0., 0., 1.,))),
-            args.export_strength if args.wb else -args.export_strength
-        )
-        mpimg.imsave(args.output_file, result, cmap=plt.get_cmap("gray"), vmin=0.0, vmax=1.0)
-
-    else:
-        orig_pic = rgb2gray(img)*0.9
-        
-        image_dimens = int(args.side_len * args.radius1_multiplier), int(args.side_len * args.radius2_multiplier)
-        if args.wb:
-            str_pic = init_canvas(shape, black=True)
-            pull_order = create_art(nails, orig_pic, str_pic, 0.05, i_limit=args.pull_amount)
-            blank = init_canvas(image_dimens, black=True)
-
-
-        else:
-            str_pic = init_canvas(shape, black=False)
-            pull_order = create_art(nails, orig_pic, str_pic, -0.05, i_limit=args.pull_amount)
-            blank = init_canvas(image_dimens, black=False)
-
-        scaled_nails = scale_nails(
-            image_dimens[1] / shape[1],
-            image_dimens[0] / shape[0],
-            nails
-        )
-
-        result = pull_order_to_array_bw(
-            pull_order,
-            blank,
-            scaled_nails,
-            args.export_strength if args.wb else -args.export_strength
-        )
-        mpimg.imsave(args.output_file, result, cmap=plt.get_cmap("gray"), vmin=0.0, vmax=1.0)
-
+    if pull_order:
         print(f"Thread pull order by nail index:\n{'-'.join([str(idx) for idx in pull_order])}")
 
